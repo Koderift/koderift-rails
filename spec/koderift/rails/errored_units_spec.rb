@@ -158,7 +158,7 @@ RSpec.describe 'requests and jobs that raise' do
       expect(line[:query_count]).to eq(1)
     end
 
-    it 'keeps all 500 spans of a big action (the agent, not the gem, trims them)' do
+    it 'keeps all 500 spans of a big action (the gem cuts only past 1,000)' do
       klass = Class.new(widgets) do
         define_singleton_method(:name) { 'BigWidgetsController' }
         def big
@@ -172,6 +172,49 @@ RSpec.describe 'requests and jobs that raise' do
       expect(line[:spans].size).to eq(500)
       expect(line[:query_count]).to eq(500)
       expect(line[:breadcrumbs].size).to eq(20)
+    end
+
+    # 2.5.0: past 1,000 spans the gem keeps 1,000 and says how many it cut,
+    # whether the action finished or raised. The count stays whole.
+    describe 'more than 1,000 spans' do
+      let(:big_widgets) do
+        Class.new(widgets) do
+          define_singleton_method(:name) { 'BiggerWidgetsController' }
+          def queries
+            1_050.times { |i| ActiveSupport::Notifications.instrument('sql.active_record', sql: "SELECT #{i}", name: 'Load') {} }
+          end
+
+          def bigger
+            queries
+            head :ok
+          end
+
+          def bigger_raise
+            queries
+            raise ErroredUnitsSpecError, 'after 1,050'
+          end
+        end
+      end
+
+      it 'keeps 1,000 on a successful request and puts spans_dropped after spans' do
+        status, line, = dispatch(big_widgets, :bigger)
+        keys = line.keys
+
+        expect(status).to eq(200)
+        expect(line[:spans].size).to eq(1_000)
+        expect(line[:spans_dropped]).to eq(50)
+        expect(line[:query_count]).to eq(1_050)
+        expect(keys[keys.index(:spans) + 1]).to eq(:spans_dropped)
+      end
+
+      it 'keeps 1,000 on a request that raised' do
+        status, line, = dispatch(big_widgets, :bigger_raise)
+
+        expect(status).to be_a(ErroredUnitsSpecError)
+        expect(line[:spans].size).to eq(1_000)
+        expect(line[:spans_dropped]).to eq(50)
+        expect(line[:query_count]).to eq(1_050)
+      end
     end
 
     it 'hands Rails the same exception object, handled or not' do

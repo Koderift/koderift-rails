@@ -132,6 +132,83 @@ RSpec.describe Koderift::Rails::LogrageConfig do
       expect(result[:search_count]).to eq(0)
     end
 
+    # 2.5.0: when the line was written, read as lograge formats it (the
+    # request's end), in UTC with milliseconds.
+    context 'logged_at' do
+      include_context 'a non-UTC clock'
+
+      let(:started) { event.payload.merge(koderift_started_at: '2026-12-01T19:51:19.001Z') }
+
+      # The custom_options lambda, from one apply.
+      def custom_options
+        app = double('app', config: double(lograge: double(
+          enabled: nil, keep_original_rails_log: nil, formatter: nil, custom_options: nil
+        )))
+        captured = nil
+        allow(app.config.lograge).to receive(:custom_options=) { |v| captured = v }
+        allow(app.config.lograge).to receive(:enabled=)
+        allow(app.config.lograge).to receive(:keep_original_rails_log=)
+        allow(app.config.lograge).to receive(:formatter=)
+        stub_const('Lograge', Module.new)
+        stub_const('Lograge::Formatters', Module.new)
+        stub_const('Lograge::Formatters::Json', Class.new { def initialize; end })
+
+        Koderift::Rails::LogrageConfig.apply(app)
+        captured
+      end
+
+      it 'is the UTC time in milliseconds, under a non-UTC zone' do
+        freeze_clock
+
+        result = custom_options.call(double('event', payload: started))
+
+        expect(result[:logged_at]).to eq('2026-12-01T19:51:20.143Z')
+        expect(result[:logged_at]).to match(logged_at_format)
+      end
+
+      it 'sits right after started_at, before the IP, params and spans' do
+        freeze_clock
+
+        keys = custom_options.call(double('event', payload: started)).keys
+
+        expect(keys[keys.index(:started_at) + 1]).to eq(:logged_at)
+        expect(keys.index(:logged_at)).to be < keys.index(:ip)
+        expect(keys.index(:logged_at)).to be < keys.index(:params)
+        expect(keys.index(:logged_at)).to be < keys.index(:spans)
+      end
+
+      it 'is read when the line is formatted, not when the gem was set up' do
+        freeze_clock(KODERIFT_FROZEN_EPOCH)
+        options = custom_options
+
+        freeze_clock(KODERIFT_FROZEN_EPOCH + 7)
+        result = options.call(double('event', payload: started))
+
+        expect(result[:logged_at]).to eq('2026-12-01T19:51:27.143Z')
+      end
+
+      it "is there when the gem's hook never ran (no started_at)" do
+        freeze_clock
+
+        result = custom_options.call(event)
+
+        expect(result).not_to have_key(:started_at)
+        expect(result[:logged_at]).to eq('2026-12-01T19:51:20.143Z')
+      end
+    end
+
+    it 'adds spans_dropped right after spans when the request had spans cut' do
+      result = apply_and_call(double('event', payload: event.payload.merge(koderift_spans_dropped: 50)))
+      keys   = result.keys
+
+      expect(result[:spans_dropped]).to eq(50)
+      expect(keys[keys.index(:spans) + 1]).to eq(:spans_dropped)
+    end
+
+    it 'leaves spans_dropped out when nothing was cut' do
+      expect(apply_and_call(event)).not_to have_key(:spans_dropped)
+    end
+
     it 'does not emit the legacy blob keys' do
       result = apply_and_call(event)
       expect(result).not_to have_key(:slow_partials)

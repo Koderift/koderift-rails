@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'time'
+
 begin
   require 'lograge'
 rescue LoadError
@@ -33,6 +35,10 @@ module Koderift
             span_id:        event.payload[:koderift_span_id],
             parent_span_id: event.payload[:koderift_parent_span_id],
             started_at:     event.payload[:koderift_started_at],
+            # When the line is written (here, as lograge formats it): the
+            # request's end. UTC with milliseconds, the same format as
+            # started_at.
+            logged_at:      Time.now.utc.iso8601(3),
             ip:            event.payload[:koderift_ip],
             user_agent:    event.payload[:koderift_user_agent],
             allocations:   event.payload[:allocations],
@@ -42,6 +48,7 @@ module Koderift
             breadcrumbs:   event.payload[:koderift_breadcrumbs],
             params:        event.payload[:koderift_params],
             spans:         event.payload[:koderift_spans],
+            spans_dropped: event.payload[:koderift_spans_dropped],
             query_count:   event.payload[:koderift_query_count],
             partial_count: event.payload[:koderift_partial_count],
             search_count:  event.payload[:koderift_search_count]

@@ -513,11 +513,12 @@ RSpec.describe 'captures in rescue_from handlers' do
       _, payload = dispatch(lined, :ok)
       line = lograge_line(payload)
 
-      expect(line.keys).to eq(%i[user_id host request_id trace_id span_id started_at ip breadcrumbs params
-                                 spans query_count partial_count search_count])
+      expect(line.keys).to eq(%i[user_id host request_id trace_id span_id started_at logged_at ip breadcrumbs
+                                 params spans query_count partial_count search_count])
       expect(shape(line).except(:breadcrumbs, :spans)).to eq(
         user_id: 42, host: 'example.org', request_id: 'req-1', trace_id: :trace, span_id: :span,
-        started_at: :time, ip: '', params: {}, query_count: 1, partial_count: 0, search_count: 0
+        started_at: :time, logged_at: :time, ip: '', params: {}, query_count: 1, partial_count: 0,
+        search_count: 0
       )
       expect(line[:spans].map { |s| s[:name] }).to eq(['SELECT ok'])
     end
@@ -530,11 +531,12 @@ RSpec.describe 'captures in rescue_from handlers' do
 
       expect(status).to eq(422)
       expect(payload[:status]).to eq(422)
-      expect(line.keys).to eq(%i[user_id host rescued request_id trace_id span_id started_at ip breadcrumbs params
-                                 spans query_count partial_count search_count])
+      expect(line.keys).to eq(%i[user_id host rescued request_id trace_id span_id started_at logged_at ip
+                                 breadcrumbs params spans query_count partial_count search_count])
       expect(shape(line).except(:breadcrumbs, :spans)).to eq(
         user_id: 42, host: 'example.org', rescued: 'ArgumentError', request_id: 'req-1', trace_id: :trace,
-        span_id: :span, started_at: :time, ip: '', params: {}, query_count: 1, partial_count: 0, search_count: 0
+        span_id: :span, started_at: :time, logged_at: :time, ip: '', params: {}, query_count: 1,
+        partial_count: 0, search_count: 0
       )
       expect(line[:spans].map { |s| s[:name] }).to eq(['SELECT widgets'])
       expect(line[:breadcrumbs].map { |c| c[:message] }).to eq(['SELECT widgets'])
@@ -546,8 +548,8 @@ RSpec.describe 'captures in rescue_from handlers' do
 
       expect(status).to be_a(RescueFromSpecWrapperError)
       expect(payload[:status]).to eq(500)
-      expect(line.keys).to eq(%i[user_id host exception request_id trace_id span_id started_at ip stack_trace
-                                 breadcrumbs params spans query_count partial_count search_count])
+      expect(line.keys).to eq(%i[user_id host exception request_id trace_id span_id started_at logged_at ip
+                                 stack_trace breadcrumbs params spans query_count partial_count search_count])
       expect(line[:exception]).to eq('RescueFromSpecWrapperError: nobody handles me')
       expect(line).not_to have_key(:rescued)
       expect(line.slice(:query_count, :partial_count, :search_count)).to eq(query_count: 1, partial_count: 0,

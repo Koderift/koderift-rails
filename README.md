@@ -73,9 +73,11 @@ the agent's `agent.yml`. See the [changelog](CHANGELOG.md).
 * Current user ID
 * Request ID, IP address, user agent, referer
 * Trace ID, span IDs and start offsets (see [Distributed tracing](#distributed-tracing))
+* When each line was written (`logged_at`)
 * Request params (filtered — passwords, tokens etc removed)
-* Top 5 slowest partials with render times
-* Top 5 slowest SQL queries
+* SQL queries (not cached or schema ones), partial renders, Searchkick searches,
+  outbound `Net::HTTP` calls and custom spans, each as a span with its duration
+  (at most 1,000 a line; see below)
 * Last 20 breadcrumbs (ordered partial renders + SQL queries)
 * Exception class, message, and cause chain
 * Stack traces (requires `keep_original_rails_log: true`)
@@ -87,6 +89,24 @@ request line also says which class it rescued (`rescued`), and its counts are
 the action's, up to the raise. Queries and renders in the handler itself are
 not recorded. A request that raised before the gem's hook ran (Rails' default
 CSRF check, a `prepend_before_action`) has no spans or counts.
+
+Every request, job and capture line carries `logged_at`: when the gem wrote it,
+in UTC with milliseconds (`"2026-12-01T19:51:20.143Z"`). A `before_send` may
+remove it from a capture.
+
+* A request or job: when it ended.
+* A transaction: when it was finished.
+* A capture: when it was captured.
+
+`started_at` is when a request, job or transaction began. Koderift's log agent
+will use `logged_at` in a coming release to date lines by your app's own clock;
+current agents ignore it.
+
+A request, job or transaction line carries at most 1,000 spans. Past that it
+keeps the spans that started first (up to 100, counting their parent spans),
+then each kind's slowest in turn, each with its parent spans, and says how many
+it left out in `spans_dropped`. The query, partial and search counts still
+count everything.
 
 ## Distributed tracing
 
@@ -136,10 +156,10 @@ commit, so its parent is the span open then. A job that enqueues itself stays in
 the trace it started in.
 
 In the log lines, every request, job and transaction line has a `trace_id`
-(32 hex), its own `span_id`, a `started_at` time, and a `parent_span_id` when
-the trace came from a caller. Every span has a `span_id` and, unless its start
-cannot be placed inside the unit, a `start_ms` offset; a span inside a
-`with_child_span` block names that block as its `parent_span_id`.
+(32 hex), its own `span_id`, a `started_at` and a `logged_at` time, and a
+`parent_span_id` when the trace came from a caller. Every span has a `span_id`
+and, unless its start cannot be placed inside the unit, a `start_ms` offset; a
+span inside a `with_child_span` block names that block as its `parent_span_id`.
 
 New traces are marked sampled, so a downstream service using OpenTelemetry's
 parent-based sampler records the calls your app makes to it.

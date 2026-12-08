@@ -135,4 +135,86 @@ RSpec.describe Koderift::Rails::SidekiqMiddleware do
       expect(seen_inside).not_to be_empty
     end
   end
+
+  # 2.5.0: when the line was written, after the job. UTC, milliseconds.
+  describe 'logged_at' do
+    include_context 'a non-UTC clock'
+
+    it 'is the time the job finished, not the time it started' do
+      freeze_clock(KODERIFT_FROZEN_EPOCH)
+
+      middleware.call(worker, job, queue) { freeze_clock(KODERIFT_FROZEN_EPOCH + 7) }
+      line = JSON.parse(log_lines.last)
+
+      expect(line['started_at']).to eq('2026-12-01T19:51:20.143Z')
+      expect(line['logged_at']).to eq('2026-12-01T19:51:27.143Z')
+      expect(line['logged_at']).to match(logged_at_format)
+    end
+
+    it 'is the time a failed attempt ended' do
+      freeze_clock(KODERIFT_FROZEN_EPOCH)
+
+      expect do
+        middleware.call(worker, job, queue) do
+          freeze_clock(KODERIFT_FROZEN_EPOCH + 7)
+          raise ArgumentError, 'boom'
+        end
+      end.to raise_error(ArgumentError, 'boom')
+      line = JSON.parse(log_lines.last)
+
+      expect(line['status']).to eq(500)
+      expect(line['logged_at']).to eq('2026-12-01T19:51:27.143Z')
+    end
+
+    it 'sits right after started_at' do
+      freeze_clock
+
+      middleware.call(worker, job, queue) { nil }
+      keys = JSON.parse(log_lines.last).keys
+
+      expect(keys[keys.index('started_at') + 1]).to eq('logged_at')
+    end
+  end
+
+  # 2.5.0: a job keeps at most 1,000 spans on its line.
+  describe 'the span cap' do
+    def run_queries(count)
+      count.times do |i|
+        ActiveSupport::Notifications.instrument('sql.active_record', sql: "SELECT #{i}", name: 'Load') {}
+      end
+    end
+
+    it 'keeps 1,000 spans and says how many it cut; the count stays whole' do
+      middleware.call(worker, job, queue) { run_queries(1_200) }
+      line = JSON.parse(log_lines.last)
+      keys = line.keys
+
+      expect(line['spans'].size).to eq(1_000)
+      expect(line['spans_dropped']).to eq(200)
+      expect(line['query_count']).to eq(1_200)
+      expect(keys[keys.index('spans') + 1]).to eq('spans_dropped')
+    end
+
+    it 'caps a failed attempt the same way' do
+      expect do
+        middleware.call(worker, job, queue) do
+          run_queries(1_050)
+          raise ArgumentError, 'boom'
+        end
+      end.to raise_error(ArgumentError)
+      line = JSON.parse(log_lines.last)
+
+      expect(line['spans'].size).to eq(1_000)
+      expect(line['spans_dropped']).to eq(50)
+      expect(line['query_count']).to eq(1_050)
+    end
+
+    it 'writes no spans_dropped when nothing was cut' do
+      middleware.call(worker, job, queue) { run_queries(1_000) }
+      line = JSON.parse(log_lines.last)
+
+      expect(line['spans'].size).to eq(1_000)
+      expect(line).not_to have_key('spans_dropped')
+    end
+  end
 end

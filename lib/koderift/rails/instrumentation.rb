@@ -5,6 +5,7 @@ require 'active_support/core_ext/string/filters'
 require 'koderift/rails/frame_stack'
 require 'koderift/rails/trace_context'
 require 'koderift/rails/breadcrumb'
+require 'koderift/rails/span_cap'
 
 module Koderift
   module Rails
@@ -152,22 +153,33 @@ module Koderift
         nil
       end
 
+      NO_CAP = [].freeze
+
+      # A unit that recorded more than SpanCap::MAX_SPANS keeps SpanCap's
+      # choice, and its result says how many it left out (spans_dropped). Only
+      # the kept entries become span hashes; `sequence` stays each entry's index
+      # among its kind, so a capped line has gaps there. The counts still count
+      # everything.
       def self.build_result(state)
         spans = []
+        lists = [state[:partials], state[:queries], state[:search_queries],
+                 state[:external_calls], state[:custom_spans]]
+        cap   = SpanCap.apply(lists)
+        keep  = cap ? cap.keep : NO_CAP
 
-        state[:partials].each_with_index do |p, i|
+        kept_entries(state[:partials], keep[0]) do |p, i|
           spans << with_span_fields({ type: 'partial', name: p[:partial], duration_ms: p[:duration_ms], sequence: i }, p)
         end
 
-        state[:queries].each_with_index do |q, i|
+        kept_entries(state[:queries], keep[1]) do |q, i|
           spans << with_span_fields({ type: 'sql', name: q[:sql], duration_ms: q[:duration_ms], sequence: i }, q)
         end
 
-        state[:search_queries].each_with_index do |s, i|
+        kept_entries(state[:search_queries], keep[2]) do |s, i|
           spans << with_span_fields({ type: 'search', name: s[:index], duration_ms: s[:duration_ms], sequence: i }, s)
         end
 
-        state[:external_calls].each_with_index do |c, i|
+        kept_entries(state[:external_calls], keep[3]) do |c, i|
           spans << with_span_fields({
             type:        'http',
             name:        "#{c[:host]}#{c[:endpoint]}",
@@ -177,7 +189,7 @@ module Koderift
           }, c)
         end
 
-        state[:custom_spans].each_with_index do |c, i|
+        kept_entries(state[:custom_spans], keep[4]) do |c, i|
           spans << with_span_fields({
             type:        'custom',
             name:        c[:name],
@@ -187,13 +199,24 @@ module Koderift
           }.compact, c)
         end
 
-        {
+        result = {
           spans:         spans,
           query_count:   state[:queries].size,
           partial_count: state[:partials].size,
           search_count:  state[:search_queries].size,
           breadcrumbs:   Breadcrumbs.capped(state[:breadcrumbs])
         }
+        result[:spans_dropped] = cap.dropped if cap && cap.dropped.positive?
+        result
+      end
+
+      # Each entry with its index, or only the indexes in `keep` when given.
+      def self.kept_entries(list, keep)
+        if keep
+          keep.each { |i| yield list[i], i }
+        else
+          list.each_with_index { |entry, i| yield entry, i }
+        end
       end
 
       def self.current_frame

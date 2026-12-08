@@ -206,15 +206,17 @@ module Koderift
 
           event_id   = Event.generate_id
           normalised = normalise_level(level)
+          now        = Time.now.utc
 
           payload = base_payload(
             event_id: event_id, level: normalised, exception: nil, message: message,
             stack_trace: nil, error_cause: nil, tags: nil, extra: nil, user: nil,
             contexts: nil, component: component, action: action, user_id: nil,
-            detached: detached
+            logged_at: now.iso8601(3), detached: detached
           ).merge(
             duration:      duration_ms,
             spans:         result[:spans],
+            spans_dropped: result[:spans_dropped],
             query_count:   result[:query_count],
             partial_count: result[:partial_count],
             search_count:  result[:search_count]
@@ -229,7 +231,7 @@ module Koderift
 
           emit(payload.compact, normalised)
           Event.new(event_id: event_id, level: normalised, message: message,
-                    exception: nil, timestamp: Time.now.utc.iso8601)
+                    exception: nil, timestamp: now.iso8601)
         rescue StandardError => e
           swallow(e)
         end
@@ -285,12 +287,14 @@ module Koderift
 
           event_id ||= Event.generate_id
           normalised = normalise_level(level)
+          now        = Time.now.utc
 
           payload = base_payload(
             event_id: event_id, level: normalised, exception: exception,
             message: message, stack_trace: stack_trace, error_cause: error_cause,
             tags: tags, extra: extra, user: user, contexts: contexts,
-            component: component, action: action, user_id: user_id
+            component: component, action: action, user_id: user_id,
+            logged_at: now.iso8601(3)
           )
 
           trail = breadcrumb_trail
@@ -304,8 +308,11 @@ module Koderift
           mark_captured(error) if error
           Thread.current[LAST_EVENT_KEY] = event_id
 
+          # The line's instant (one clock read), in whole seconds as Sentry's
+          # Event#timestamp is. A before_send that changes or drops the line's
+          # logged_at doesn't change it.
           Event.new(event_id: event_id, level: normalised, message: message.to_s,
-                    exception: exception, timestamp: Time.now.utc.iso8601)
+                    exception: exception, timestamp: now.iso8601)
         end
 
         # The crumbs a capture carries, capped at config.max_breadcrumbs (as
@@ -325,13 +332,16 @@ module Koderift
         # marker regex match on the shortest possible prefix, and it keeps the
         # line self-identifying for anyone reading the raw log.
         #
+        # logged_at: when the capture was made, UTC with milliseconds. It sits
+        # second for readability only; nothing reads it by position.
+        #
         # Inside a controller's rescue_from handler the request has already
         # closed, and its view (RescueContext) stands in for the live context:
         # the request's own context, and the trace and span its request line
         # carries.
         def base_payload(event_id:, level:, exception:, message:, stack_trace:,
                          error_cause:, tags:, extra:, user:, contexts:,
-                         component:, action:, user_id:, detached: false)
+                         component:, action:, user_id:, logged_at:, detached: false)
           scope   = detached ? Scope.new : Scope.current
           handler = detached ? nil : RescueContext.current
           context = if detached
@@ -353,6 +363,7 @@ module Koderift
 
           {
             koderift_capture: 1,
+            logged_at:        logged_at,
             level:            level,
             exception:        presence(exception),
             message:          truncate(message.to_s, MAX_MESSAGE),

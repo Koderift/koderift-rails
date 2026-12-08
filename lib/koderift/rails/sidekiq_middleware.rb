@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'time'
 require 'koderift/rails/trace_context'
 require 'koderift/rails/instrumentation'
 require 'koderift/rails/scope'
@@ -148,7 +149,10 @@ module Koderift
           span_id:        trace[:span_id],
           parent_span_id: trace[:parent_span_id],
           started_at:     trace[:started_at],
+          # When the line is written: after the job, on success and failure.
+          logged_at:      Time.now.utc.iso8601(3),
           spans:        result[:spans],
+          spans_dropped: result[:spans_dropped],
           query_count:  result[:query_count],
           search_count: result[:search_count],
           breadcrumbs:  result[:breadcrumbs]

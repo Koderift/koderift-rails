@@ -195,6 +195,7 @@ module Koderift
         payload[:koderift_params]       = filtered_params.to_h
         result = koderift_take(KODERIFT_RESULT_IVAR) || {}
         payload[:koderift_spans]         = result[:spans]
+        payload[:koderift_spans_dropped] = result[:spans_dropped]
         payload[:koderift_query_count]   = result[:query_count]
         payload[:koderift_partial_count] = result[:partial_count]
         payload[:koderift_search_count]  = result[:search_count]

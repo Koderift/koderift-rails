@@ -76,4 +76,17 @@ RSpec.describe Koderift::Rails::RakeIntegration do
 
     expect(last_payload['component']).to eq 'rake'
   end
+
+  # 2.5.0: the rake failure's capture line says when it was made.
+  context 'with a non-UTC zone' do
+    include_context 'a non-UTC clock'
+
+    it 'carries logged_at in UTC milliseconds' do
+      freeze_clock
+
+      application.display_error_message(raised(IOError, 'panel down'))
+
+      expect(last_payload['logged_at']).to eq('2026-12-01T19:51:20.143Z')
+    end
+  end
 end

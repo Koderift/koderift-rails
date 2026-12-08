@@ -386,4 +386,161 @@ RSpec.describe Koderift::Rails::Capture do
       expect(last_payload).not_to have_key('span_id')
     end
   end
+
+  # 2.5.0: logged_at, when the capture was made, in UTC with milliseconds; and
+  # the returned Event's timestamp is the same instant, in whole seconds.
+  describe 'logged_at' do
+    include_context 'a non-UTC clock'
+
+    # The Event's whole-second form of the line's logged_at.
+    def same_second(logged_at)
+      logged_at.sub(/\.\d{3}Z\z/, 'Z')
+    end
+
+    it 'is on an exception, as the second key, in UTC milliseconds' do
+      freeze_clock
+
+      Koderift.capture_exception(raised)
+
+      expect(last_payload['logged_at']).to eq('2026-12-01T19:51:20.143Z')
+      expect(last_payload.keys.first(2)).to eq(%w[koderift_capture logged_at])
+    end
+
+    it 'is on a message' do
+      freeze_clock
+
+      Koderift.capture_message('hello')
+
+      expect(last_payload['logged_at']).to eq('2026-12-01T19:51:20.143Z')
+      expect(last_payload.keys.first(2)).to eq(%w[koderift_capture logged_at])
+    end
+
+    it 'is the re-emit time on capture_event, which keeps the event_id' do
+      freeze_clock(KODERIFT_FROZEN_EPOCH)
+      original = Koderift.capture_message('hello')
+
+      freeze_clock(KODERIFT_FROZEN_EPOCH + 7)
+      again = Koderift.capture_event(original)
+
+      expect(last_payload['logged_at']).to eq('2026-12-01T19:51:27.143Z')
+      expect(last_payload['context']['event_id']).to eq(original.event_id)
+      expect(again.timestamp).to eq('2026-12-01T19:51:27Z')
+    end
+
+    it 'is when a transaction finished, not when it started' do
+      freeze_clock(KODERIFT_FROZEN_EPOCH)
+
+      Koderift.start_transaction(name: 'Report#run') { freeze_clock(KODERIFT_FROZEN_EPOCH + 7) }
+
+      expect(last_payload['started_at']).to eq('2026-12-01T19:51:20.143Z')
+      expect(last_payload['logged_at']).to eq('2026-12-01T19:51:27.143Z')
+    end
+
+    it 'is the second key on a transaction line too' do
+      freeze_clock
+
+      Koderift.start_transaction(name: 'Report#run') { nil }
+
+      expect(last_payload.keys.first(2)).to eq(%w[koderift_capture logged_at])
+    end
+
+    # A ticking clock: every Time.now is a second later, so an Event that read
+    # the clock again would land in another second.
+    describe 'the returned Event' do
+      it 'has the same instant as an exception line' do
+        tick_clock
+
+        event = Koderift.capture_exception(raised)
+
+        expect(event.timestamp).to eq(same_second(last_payload['logged_at']))
+        expect(event.timestamp).to match(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/)
+      end
+
+      it 'has the same instant as a message line' do
+        tick_clock
+
+        event = Koderift.capture_message('hello')
+
+        expect(event.timestamp).to eq(same_second(last_payload['logged_at']))
+      end
+
+      it 'has the same instant as a capture_event line' do
+        tick_clock
+        original = Koderift.capture_message('hello')
+
+        event = Koderift.capture_event(original)
+
+        expect(event.timestamp).to eq(same_second(last_payload['logged_at']))
+      end
+
+      # Only the non-block form returns the transaction's Event: with a block,
+      # start_transaction returns the block's value.
+      it 'has the same instant as a transaction line' do
+        tick_clock
+        transaction = Koderift.start_transaction(name: 'Report#run')
+
+        event = transaction.finish
+
+        expect(event).to be_a(Koderift::Rails::Event)
+        expect(event.timestamp).to eq(same_second(last_payload['logged_at']))
+      end
+    end
+
+    describe 'before_send' do
+      it 'sees it, in the line format' do
+        freeze_clock
+        seen = nil
+        Koderift::Rails.configure { |c| c.before_send = ->(payload, _hint) { seen = payload[:logged_at]; payload } }
+
+        Koderift.capture_message('hello')
+
+        expect(seen).to eq('2026-12-01T19:51:20.143Z')
+      end
+
+      it 'can delete it, and the Event keeps its time' do
+        freeze_clock
+        Koderift::Rails.configure { |c| c.before_send = ->(payload, _hint) { payload.delete(:logged_at); payload } }
+
+        event = Koderift.capture_message('hello')
+
+        expect(last_payload).not_to have_key('logged_at')
+        expect(event.timestamp).to eq('2026-12-01T19:51:20Z')
+      end
+
+      it 'can return a new payload without it' do
+        freeze_clock
+        Koderift::Rails.configure { |c| c.before_send = ->(payload, _hint) { payload.reject { |k, _| k == :logged_at } } }
+
+        Koderift.capture_message('hello')
+
+        expect(last_payload).not_to have_key('logged_at')
+        expect(last_payload['message']).to eq('hello')
+      end
+    end
+  end
+
+  # 2.5.0: a transaction keeps at most 1,000 spans on its line.
+  describe 'the span cap on a transaction' do
+    def run_queries(count)
+      count.times do |i|
+        ActiveSupport::Notifications.instrument('sql.active_record', sql: "SELECT #{i}", name: 'Load') {}
+      end
+    end
+
+    it 'keeps 1,000 spans and adds spans_dropped right after spans' do
+      Koderift.start_transaction(name: 'Report#run') { run_queries(1_001) }
+      keys = last_payload.keys
+
+      expect(last_payload['spans'].size).to eq(1_000)
+      expect(last_payload['spans_dropped']).to eq(1)
+      expect(last_payload['query_count']).to eq(1_001)
+      expect(keys[keys.index('spans') + 1]).to eq('spans_dropped')
+    end
+
+    it 'writes no spans_dropped when nothing was cut' do
+      Koderift.start_transaction(name: 'Report#run') { run_queries(3) }
+
+      expect(last_payload).not_to have_key('spans_dropped')
+    end
+  end
 end

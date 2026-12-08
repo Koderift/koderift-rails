@@ -76,3 +76,58 @@ RSpec.shared_context 'a captured log' do
     e
   end
 end
+
+# 2026-12-01T19:51:20.143999Z. A Rational, so Time.at gives a local-zone Time.
+KODERIFT_FROZEN_EPOCH = Time.utc(2026, 12, 1, 19, 51, 20).to_r + Rational(143_999, 1_000_000)
+
+# For specs on logged_at: a local zone that isn't UTC (+05:30, no DST; POSIX
+# form, so it needs no tzdata), and a
+# stubbed clock that returns local-zone Times, so code that leaves out `.utc`
+# writes "+05:30" and fails.
+#
+# Each stubbed call returns a NEW Time: Time#utc converts its receiver in place,
+# so one shared object would turn UTC after the first call and hide a missing
+# `.utc` from every later one. Time.at(a UTC Time), #dup and Time.iso8601('…Z')
+# all stay UTC, which is why the value is built from a Rational and checked.
+#
+# Mocks can't be set in `around`, so freeze_clock / tick_clock are called from
+# `before` or the example.
+RSpec.shared_context 'a non-UTC clock' do
+  around do |example|
+    saved = ENV.fetch('TZ', nil)
+    ENV['TZ'] = 'IST-5:30'
+    raise "TZ=IST-5:30 didn't take effect" unless Time.now.utc_offset == 19_800
+
+    example.run
+  ensure
+    saved.nil? ? ENV.delete('TZ') : ENV['TZ'] = saved
+  end
+
+  def local_time(epoch)
+    time = Time.at(epoch)
+    raise "a stubbed clock must give local Times, got #{time.inspect}" if time.utc? || time.utc_offset != 19_800
+
+    time
+  end
+
+  # Every Time.now is the same instant.
+  def freeze_clock(epoch = KODERIFT_FROZEN_EPOCH)
+    local_time(epoch)
+    allow(Time).to receive(:now) { local_time(epoch) }
+  end
+
+  # Every Time.now is `step` seconds after the one before, starting at epoch.
+  def tick_clock(epoch = KODERIFT_FROZEN_EPOCH, step: 1)
+    local_time(epoch)
+    calls = -1
+    allow(Time).to receive(:now) do
+      calls += 1
+      local_time(epoch + (calls * step))
+    end
+  end
+
+  # The line format the agent accepts, and nothing else.
+  def logged_at_format
+    /\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\z/
+  end
+end

@@ -6,6 +6,58 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Releases before 1.3.4 were installed from git and were never published to
 RubyGems; they are listed for continuity.
 
+## [2.5.0] - 2026-12-08
+
+Lines say when the app wrote them, and a request, job or transaction line
+carries at most 1,000 spans.
+
+### Added
+- `logged_at` on request lines (and ActionCable lines, when lograge logs
+  them), on Sidekiq job lines (successful or failed) and on every capture line:
+  `capture_exception`, `capture_message`, `capture_event`, transactions and rake
+  failures. It is UTC ISO 8601 with milliseconds, such as
+  `"2026-12-01T19:51:20.143Z"`, taken when the gem writes the line:
+  - a request or job: when it ended;
+  - a transaction: when it was finished;
+  - a capture: when it was captured.
+
+  `started_at` is still when a request, job or transaction began. Koderift's log
+  agent will use `logged_at` in a coming release to date lines by your app's
+  own clock rather than by when it read them. Current agents ignore it. It adds
+  39 bytes to a line. `before_send` sees it on captures and may change or
+  remove it; transactions don't pass through `before_send`.
+
+### Changed
+- The `Event` a capture returns takes its `timestamp` from the same clock
+  reading as the line's `logged_at`, still in whole seconds as Sentry's is.
+  Before, the clock was read after the line was written.
+- A request, job or transaction line keeps at most 1,000 spans. This reverses
+  1.3.0, which emitted every span. A unit running thousands of queries wrote a
+  line of megabytes, and in a Sidekiq process Sidekiq's Rails integration
+  writes that line a second time, to Sidekiq's log.
+
+  A line with more than 1,000 keeps:
+  - the spans that started earliest, with their parent spans, up to 100 in
+    all;
+  - then each kind's slowest (SQL, partials, searches, HTTP calls, custom
+    spans), the kinds taking turns, so no kind is crowded out by another;
+  - with every kept span's parent spans from the same line.
+
+  The kept spans stay in their usual order and keep their `sequence` numbers,
+  so the gaps show where spans were left out. The line gains `spans_dropped`,
+  the number left out. `query_count`, `partial_count` and `search_count` still
+  count everything. Lines with 1,000 spans or fewer are unchanged.
+
+  The limit is on spans, not bytes. Breadcrumbs follow `max_breadcrumbs`, and
+  a custom span's data isn't limited.
+
+### Development
+- Specs for `logged_at` run under a non-UTC `TZ` with a stubbed clock: frozen,
+  ticking (to show a capture and its `Event` read the clock once), and moved
+  inside the unit (to show a job's and a transaction's time is their end).
+- `spec/koderift/rails/span_cap_spec.rb` covers the selection, including its
+  tie-breaks with small limits, and invariants over seeded random lines.
+
 ## [2.4.1] - 2026-11-24
 
 ### Fixed
